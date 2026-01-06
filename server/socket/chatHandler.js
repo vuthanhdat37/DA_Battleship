@@ -24,7 +24,8 @@ class ChatHandler {
         return roomIdOrCode;
     }
 
-    // Send chat message and save to database
+    // Send chat message and save to 
+    //=========== Gửi tin nhắn chat =============HÀM
     async sendMessage(socket, data) {
         const { roomId, userId, username, message, timestamp, isGuest, gameId } = data;
         

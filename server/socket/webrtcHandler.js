@@ -9,16 +9,17 @@ class WebRTCHandler {
         this.gameHandler = gameHandler;
     }
     
-    // Set game handler reference (called after both are created)
+    // Thiết lập tham chiếu trình xử lý trò chơi 
+    // (được gọi sau khi cả hai được tạo)
     setGameHandler(gameHandler) {
         this.gameHandler = gameHandler;
     }
     
-    // Get actual roomId from room code
+    // Lấy ID phòng thực tế từ mã phòng.
     getActualRoomId(roomIdOrCode) {
         if (!this.gameHandler || !roomIdOrCode) return roomIdOrCode;
         
-        // Try to find actual roomId using gameHandler's helper
+        // Hãy thử tìm roomId thực tế bằng cách sử dụng hàm hỗ trợ của gameHandler.
         const result = this.gameHandler.findRoomByCodeOrId(roomIdOrCode);
         if (result) {
             return result.roomId;
@@ -26,7 +27,7 @@ class WebRTCHandler {
         return roomIdOrCode;
     }
 
-    // WebRTC signaling - forward offer
+    // Tín hiệu WebRTC - đề nghị chuyển tiếp
     sendOffer(socket, data) {
         const { roomId, offer } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -37,7 +38,7 @@ class WebRTCHandler {
         });
     }
 
-    // WebRTC signaling - forward answer
+    // Tín hiệu WebRTC - phản hồi chuyển tiếp
     sendAnswer(socket, data) {
         const { roomId, answer } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -48,7 +49,7 @@ class WebRTCHandler {
         });
     }
 
-    // WebRTC signaling - forward ICE candidate
+    // Tín hiệu WebRTC - ứng cử viên ICE chuyển tiếp
     sendIceCandidate(socket, data) {
         const { roomId, candidate } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -58,7 +59,7 @@ class WebRTCHandler {
         });
     }
 
-    // Call request - initiate a call
+    // Gọi yêu cầu - bắt đầu cuộc gọi
     async callRequest(socket, data) {
         const { roomId, username, userId, receiverId, receiverUsername, callType = 'video' } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -66,7 +67,7 @@ class WebRTCHandler {
         console.log('[WebRTC] Call request from', username, 'to room:', actualRoomId);
         
         try {
-            // Create call log in database
+            // Tạo nhật ký cuộc gọi trong database
             const callLog = new CallLog({
                 roomId: actualRoomId,
                 callerId: userId || socket.userId,
@@ -81,7 +82,7 @@ class WebRTCHandler {
             await callLog.save();
             console.log('[WebRTC] Call initiated:', callLog._id);
 
-            // Store in active calls
+            // Lưu trữ trong các cuộc gọi đang hoạt động
             activeCalls.set(actualRoomId, {
                 callId: callLog._id,
                 callerId: userId || socket.userId,
@@ -89,7 +90,7 @@ class WebRTCHandler {
                 startedAt: Date.now()
             });
 
-            // Notify other player
+            //Thông báo cho người chơi khác
             socket.to(actualRoomId).emit('call_request', {
                 callId: callLog._id,
                 from: username,
@@ -108,7 +109,7 @@ class WebRTCHandler {
         }
     }
 
-    // Call accepted
+    // Cuộc gọi được chấp nhận
     async callAccepted(socket, data) {
         const { roomId, callId } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -116,7 +117,7 @@ class WebRTCHandler {
         console.log('[WebRTC] Call accepted, notifying room:', actualRoomId);
         
         try {
-            // Update call log
+            // Cập nhật nhật ký cuộc gọi
             if (callId) {
                 await CallLog.findByIdAndUpdate(callId, {
                     status: 'accepted',
@@ -125,7 +126,7 @@ class WebRTCHandler {
                 console.log('[WebRTC] Call accepted in DB:', callId);
             }
 
-            // Update active call
+            // Cập nhật cuộc gọi đang hoạt động
             const activeCall = activeCalls.get(actualRoomId);
             if (activeCall) {
                 activeCall.answeredAt = Date.now();
@@ -135,13 +136,14 @@ class WebRTCHandler {
             console.error('[WebRTC] Error updating call status:', error);
         }
 
-        // CRITICAL: Emit to actual roomId so caller receives the event
+        // QUAN TRỌNG: Phát tín hiệu đến ID phòng 
+        // thực tế để người gọi nhận được sự kiện.
         socket.to(actualRoomId).emit('call_accepted', {
             from: socket.id
         });
     }
 
-    // Call rejected
+    // Cuộc gọi bị từ chối
     async callRejected(socket, data) {
         const { roomId, callId } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -149,7 +151,7 @@ class WebRTCHandler {
         console.log('[WebRTC] Call rejected, notifying room:', actualRoomId);
         
         try {
-            // Update call log
+            // Cập nhật nhật ký cuộc gọi
             if (callId) {
                 await CallLog.findByIdAndUpdate(callId, {
                     status: 'rejected',
@@ -158,7 +160,7 @@ class WebRTCHandler {
                 console.log('[WebRTC] Call rejected:', callId);
             }
 
-            // Remove from active calls
+            // Xóa khỏi cuộc gọi đang hoạt động
             activeCalls.delete(actualRoomId);
 
         } catch (error) {
@@ -170,7 +172,7 @@ class WebRTCHandler {
         });
     }
 
-    // End call
+    // Kết thúc cuộc gọi
     async endCall(socket, data) {
         const { roomId, callId } = data;
         const actualRoomId = this.getActualRoomId(roomId);
@@ -183,7 +185,7 @@ class WebRTCHandler {
                 duration = Math.floor((Date.now() - activeCall.answeredAt) / 1000);
             }
 
-            // Update call log
+            // Cập nhật nhật ký cuộc gọi
             const updateCallId = callId || activeCall?.callId;
             if (updateCallId) {
                 await CallLog.findByIdAndUpdate(updateCallId, {
@@ -194,7 +196,7 @@ class WebRTCHandler {
                 console.log('[WebRTC] Call ended:', updateCallId, 'Duration:', duration, 'seconds');
             }
 
-            // Remove from active calls
+            //Xóa khỏi cuộc gọi đang hoạt động
             activeCalls.delete(actualRoomId);
 
         } catch (error) {
@@ -206,7 +208,7 @@ class WebRTCHandler {
         });
     }
 
-    // Handle disconnect - mark call as ended if active
+    // Xử lý ngắt kết nối - đánh dấu cuộc gọi là đã kết thúc nếu đang hoạt động.
     async handleDisconnect(socket, roomId) {
         const activeCall = activeCalls.get(roomId);
         
@@ -232,7 +234,7 @@ class WebRTCHandler {
         }
     }
 
-    // Get call history for a room
+    // Lấy lịch sử cuộc gọi cho một phòng
     async getCallHistory(socket, data) {
         const { roomId, limit = 10 } = data;
 

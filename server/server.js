@@ -1,9 +1,9 @@
 
-require('dotenv').config();
-const express = require('express');
+require('dotenv').config();  //đọc file .env để lấy PORT, JWT_SECRET, MONGODB_URI…
+const express = require('express'); //tạo server web (API + serve HTML)
 const fs = require('fs');
-const https = require('https');
-const { Server } = require('socket.io');
+const https = require('https');//https + fs đọc key.pem/cert.pem để chạy HTTPS
+const { Server } = require('socket.io');//để tạo Socket.IO server (realtime)
 const cors = require('cors');
 const path = require('path');
 const jwt = require('jsonwebtoken');
@@ -26,8 +26,8 @@ const { cleanupExpiredGuests, deleteGuestOnDisconnect } = require('./scripts/cle
 const { updateGuestActivitySocket } = require('./middleware/guestActivity');
 const { GUEST_CLEANUP_INTERVAL_MINUTES } = require('./config/guest');
 
-const app = express();
-const server = https.createServer({
+const app = express();//tạo server HTTPS và dùng Express để xử lý route.
+const server = https.createServer({ //gắn Socket.IO chạy chung cổng với HTTPS.
     key: fs.readFileSync(path.join(__dirname, '../key.pem')),
     cert: fs.readFileSync(path.join(__dirname, '../cert.pem'))
 }, app);
@@ -39,7 +39,7 @@ const io = new Server(server, {
 });
 
 // Security Middleware
-app.use(helmet({
+app.use(helmet({ //gắn Socket.IO chạy chung cổng với HTTPS.
     contentSecurityPolicy: {
         directives: {
             defaultSrc: ["'self'"],
@@ -56,7 +56,7 @@ app.use(helmet({
 }));
 
 // Rate Limiting
-const authLimiter = rateLimit({
+const authLimiter = rateLimit({ //chống spam login/register (bắn request liên tục)
     windowMs: 15 * 60 * 1000, // 15 minutes
     max: 50, // 50 requests per windowMs (increased for testing)
     message: 'Too many login attempts, please try again later.',
@@ -101,7 +101,7 @@ app.get('/api/health', (req, res) => {
     res.json({ status: 'OK', timestamp: new Date().toISOString() });
 });
 
-// Static files (PHẢI TRƯỚC các HTML routes để serve CSS/JS/images)
+//------ Serve web tĩnh (client HTML/JS)---
 app.use(express.static(path.join(__dirname, '../client')));
 
 // Serve HTML pages (fallback sau static files)
@@ -125,18 +125,26 @@ app.get('/admin', (req, res) => {
     res.sendFile(path.join(__dirname, '../client/admin.html'));
 });
 
-// Initialize handlers
-const gameHandler = new GameHandler(io);
-const chatHandler = new ChatHandler(io);
-const webrtcHandler = new WebRTCHandler(io);
+//----- khởi tạo -------
+const gameHandler = new GameHandler(io); // khởi tạo queue/room/lobby + gameplay
+const chatHandler = new ChatHandler(io); // khởi tạo chat
+const webrtcHandler = new WebRTCHandler(io);  // khởi tạo gọi video
 
 // Set gameHandler reference in chatHandler and webrtcHandler for roomId lookup
 chatHandler.setGameHandler(gameHandler);
 webrtcHandler.setGameHandler(gameHandler);
 
-// Socket.IO authentication middleware
-io.use((socket, next) => {
+// ----------Socket.IO authentication middleware--------------
+//Mỗi khi client io.connect thì
+//client sẽ gửi token cho sever  
+//Server lấy token ra và kiểm tra bằng JWT 
+//Nếu đúng: gắn thông tin vào socket.userId, socket.username
+//Từ đó server biết ai đang gọi
+
+io.use((socket, next) => { //Xác thực socket======================
     const token = socket.handshake.auth.token;
+
+    
     
     if (!token) {
         return next(new Error('Authentication error'));
@@ -155,7 +163,7 @@ io.use((socket, next) => {
 });
 
 // Socket.IO connection
-io.on('connection', (socket) => {
+io.on('connection', (socket) => { //Nhận kết nối socket==================   
     console.log(`User connected: ${socket.username} (${socket.id})`);
 
     // Update guest activity on connect
@@ -200,7 +208,7 @@ io.on('connection', (socket) => {
         gameHandler.cancelQueue(socket, { userId: socket.userId, username: socket.username });
     });
     
-    // Room leave handler
+    // xử lý việc rời phòng
     socket.on('room:leave', () => {
         updateGuestActivitySocket(socket);
         gameHandler.leaveRoom(socket, { userId: socket.userId, username: socket.username });
@@ -320,6 +328,9 @@ io.on('connection', (socket) => {
     });
 
     // Disconnect
+    //Nếu đang chơi mà rớt: gameHandler tạo “grace period” chờ reconnect
+    //Guest rớt mà không chơi: xóa khỏi DB để tránh rác
+
     socket.on('disconnect', async () => {
         console.log(`User disconnected: ${socket.username} (${socket.id})`);
         
@@ -352,9 +363,9 @@ app.use((err, req, res, next) => {
 const PORT = process.env.PORT || 3000;
 
 // Connect to MongoDB before starting server
-connectDB()
+connectDB() //kết nỗi MongoDB==============================
     .then(() => {
-        server.listen(PORT, () => {
+        server.listen(PORT, () => { //MỞ SERVER
             console.log(`✓ Server running on port ${PORT}`);
         });
 

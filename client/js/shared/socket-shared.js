@@ -3,14 +3,17 @@
  * Used by hub.js and lobby.js to avoid duplication
  */
 
-let sharedSocket = null;
+//Đây là socket duy nhất dùng cho cả trang 
+// hub/lobby (khi bạn chuyển trang thì file load lại và tạo socket lại).
+let sharedSocket = null; 
 
+//1.Kiểm tra token/userId/username → thiếu là đá về login-------
 const SocketShared = {
-    // Initialize socket connection
+    // Khởi tạo kết nối connection
     init(onConnected) {
-        const token = BattleshipState.getToken();
-        const userId = BattleshipState.getUserId();
-        const username = BattleshipState.getUsername();
+        const token = BattleshipState.getToken(); //lấy JWT
+        const userId = BattleshipState.getUserId(); //lấy thông tin user đã login
+        const username = BattleshipState.getUsername(); //lấy thông tin user đã login
 
         console.log('[SocketShared] Initializing socket...');
         console.log('[SocketShared] Token:', token ? 'exists' : 'missing');
@@ -23,32 +26,33 @@ const SocketShared = {
             return null;
         }
 
-        // Connect to server
-        sharedSocket = io({
+        //Gửi JWT trong handshake để server xác thực socket
+        // Kết nối với sever
+        sharedSocket = io({//tạo kết nối Socket.IO
             auth: { token }
         });
 
         // Connection events
         sharedSocket.on('connect', () => {
             console.log('✅ [SocketShared] Connected. Socket ID:', sharedSocket.id);
-        });
+        }); //kết nối socket vật lý đã nối xong”
 
         sharedSocket.on('connected', (data) => {
             console.log('[SocketShared] Authenticated:', data);
             if (onConnected) {
                 onConnected(data);
             }
-        });
+        });//server xác nhận “mày hợp lệ rồi”
 
         sharedSocket.on('disconnect', () => {
             console.log('[SocketShared] Disconnected from server');
             this.showNotification('Mất kết nối với server', 'error');
-        });
+        });//Mất mạng/rớt server → báo người dùng.
 
         sharedSocket.on('error', (data) => {
             console.error('[SocketShared] Socket error:', data);
             this.showNotification(data.message || 'Có lỗi xảy ra', 'error');
-        });
+        });//Nếu server emit lỗi (ví dụ join room sai code, queue lỗi) → hiện thông báo.
 
         return sharedSocket;
     },
@@ -65,7 +69,7 @@ const SocketShared = {
         } else {
             console.error('[SocketShared] Socket not initialized');
         }
-    },
+    },//Hub/Lobby chỉ cần gọi SocketShared.emit('queue:join') là xong.
 
     // Listen to event
     on(event, handler) {

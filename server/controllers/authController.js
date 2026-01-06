@@ -4,6 +4,7 @@ const Database = require('../config/database');
 const { sanitizeString } = require('../middleware/validation');
 const { GUEST_TTL_HOURS, getGuestExpiresAt } = require('../config/guest');
 
+//==========đăng ký============================
 const register = async (req, res) => {
     try {
         let { username, password, email } = req.body;
@@ -54,7 +55,7 @@ const register = async (req, res) => {
         });
 
         // Generate token
-        const token = jwt.sign(
+        const token = jwt.sign( //====tạo JWT=======
             { 
                 id: user.id, 
                 username: user.username,
@@ -79,7 +80,7 @@ const register = async (req, res) => {
         res.status(500).json({ error: 'Internal server error' });
     }
 };
-
+//==========đăng nhập============================
 const login = async (req, res) => {
     try {
         let { username, password } = req.body;

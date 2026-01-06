@@ -2,10 +2,12 @@ const { GameLogic, SHIPS } = require('../utils/gameLogic');
 const Database = require('../config/database');
 
 // Lưu trữ rooms và games đang chơi trong memory
-const rooms = new Map();
-const games = new Map();
+const rooms = new Map(); //Lưu phòng chờ / lobby
+const games = new Map();  //Lưu game đang chơi
 const playerSockets = new Map(); // userId -> socketId
 const matchmakingQueue = []; // Queue for Quick Play: [{socketId, userId, username, isGuest, guestDisplayName, queuedAt}]
+
+//“Server lưu trạng thái lobby và game trong bộ nhớ để xử lý realtime.”
 
 class GameHandler {
     constructor(io) {
@@ -103,14 +105,14 @@ class GameHandler {
         };
     }
 
-    // ============ HELPER FUNCTIONS FOR LOBBY LIFECYCLE ============
+    // ============ Hàm đếm ngược ở phòng chờ ============
     
-    // Start 60s countdown timer for lobby
+    // Bắt đầu đếm ngược 60 giây cho sảnh chờ
     startLobbyCountdown(roomId, room) {
-        // Clear existing timer if any
+        // Xóa bộ hẹn giờ hiện có nếu có.
         this.clearLobbyCountdown(room);
         
-        const LOBBY_TIMEOUT = 60000; // 60 seconds
+        const LOBBY_TIMEOUT = 60000; // 60 giây
         room.lobbyDeadlineAt = Date.now() + LOBBY_TIMEOUT;
         
         room.lobbyTimer = setTimeout(() => {
@@ -121,7 +123,7 @@ class GameHandler {
         console.log(`[Lobby] Started 60s countdown for room ${room.code || roomId}`);
     }
     
-    // Clear lobby countdown timer
+    // Xóa đồng hồ đếm ngược sảnh
     clearLobbyCountdown(room) {
         if (room.lobbyTimer) {
             clearTimeout(room.lobbyTimer);
@@ -130,28 +132,29 @@ class GameHandler {
         }
     }
     
-    // Disband room completely (for public rooms or host leaving private)
+    // Giải tán hoàn toàn phòng chat (đối với phòng chat công 
+    // cộng hoặc khi người chủ trì rời khỏi phòng riêng)
     disbandRoom(roomId, reason) {
         const room = rooms.get(roomId);
         if (!room) return;
         
         console.log(`[Room] Disbanding room ${room.code || roomId}: ${reason}`);
         
-        // Clear timers
+        // Xóa bộ hẹn giờ
         this.clearLobbyCountdown(room);
         if (room.disconnectTimer) {
             clearTimeout(room.disconnectTimer);
             room.disconnectTimer = null;
         }
         
-        // Emit to all players in room
+        // Phát đến tất cả người chơi trong phòng.
         this.io.to(roomId).emit('room:disbanded', {
             reason,
             code: 'ROOM_DISBANDED',
             roomId
         });
         
-        // Clean up mappings
+        // Dọn dẹp bản đồ
         if (room.player1) {
             const p1Socket = this.io.sockets.sockets.get(room.player1.socketId);
             if (p1Socket) p1Socket.leave(roomId);
@@ -163,7 +166,7 @@ class GameHandler {
             playerSockets.delete(room.player2.userId);
         }
         
-        // Delete room and game
+        // Xóa phòng và game
         rooms.delete(roomId);
         const gameId = room.gameId;
         if (gameId) {
@@ -173,7 +176,7 @@ class GameHandler {
         this.broadcastRoomList();
     }
     
-    // Reset private room to waiting state (when player2 leaves)
+    // Đặt lại phòng riêng về trạng thái chờ (khi người chơi 2 rời đi)
     resetPrivateToWaiting(roomId, room, reason) {
         console.log(`[Room] Resetting private room ${room.code} to waiting: ${reason}`);
         
@@ -186,7 +189,7 @@ class GameHandler {
         
         const leftPlayer = room.player2;
         
-        // Reset room state
+        // Đặt lại trạng thái phòng
         room.player2 = null;
         room.status = 'waiting';
         room.characterSelectionStartTime = null;
@@ -195,14 +198,14 @@ class GameHandler {
             room.player1.lobbyReady = false;
         }
         
-        // Clean up player2 socket
+        // Dọn dẹp socket của người chơi 2
         if (leftPlayer) {
             const p2Socket = this.io.sockets.sockets.get(leftPlayer.socketId);
             if (p2Socket) p2Socket.leave(roomId);
             playerSockets.delete(leftPlayer.userId);
         }
         
-        // Notify host with sanitized room
+        // Thông báo cho chủ nhà về phòng đã được khử trùng.
         this.io.to(roomId).emit('room:playerLeft', {
             leftUserId: leftPlayer ? leftPlayer.userId : null,
             room: this.sanitizeRoom(room)
@@ -214,7 +217,7 @@ class GameHandler {
         this.broadcastRoomList();
     }
     
-    // Emit room:updated event
+    // Phòng phát: sự kiện đã cập nhật
     emitRoomUpdated(roomId) {
         const room = rooms.get(roomId);
         if (room) {
@@ -223,12 +226,12 @@ class GameHandler {
             });
         }
     }
-    
-    // Leave room handler
+    //=========== RỜI PHÒNG =============
+    // Rời khỏi phòng xử lý
     leaveRoom(socket, data) {
         const { userId } = data;
         
-        // Find room user is in
+        // Tìm người dùng đang ở trong phòng
         let targetRoomId = null;
         let targetRoom = null;
         for (const [rid, room] of rooms.entries()) {
@@ -251,14 +254,15 @@ class GameHandler {
         const isPrivate = targetRoom.isPrivate || false;
         const game = games.get(targetRoomId);
         
-        // ============ PLAYER LEAVING DURING BATTLE - opponent wins immediately ============
+
+        // == NGƯỜI CHƠI RỜI KHỎI TRẬN ĐẤU TRONG KHI ĐANG DIỄN RA - đối thủ thắng ngay lập tức ============
         if (game && targetRoom.status === 'playing') {
             const leavingPlayer = targetRoom.player1?.userId === userId ? targetRoom.player1 : targetRoom.player2;
             const winner = targetRoom.player1?.userId === userId ? targetRoom.player2 : targetRoom.player1;
             
             console.log(`[Room] Player ${leavingPlayer?.username} LEFT during battle - ${winner?.username} wins!`);
             
-            // Notify opponent
+            // Thông báo cho đối thủ
             if (winner) {
                 this.io.to(targetRoomId).emit('player_disconnect_timeout', {
                     disconnectedPlayer: leavingPlayer?.username,
@@ -266,23 +270,23 @@ class GameHandler {
                     message: `${leavingPlayer?.username} đã rời khỏi trận đấu!`
                 });
                 
-                // End game with winner
+                // Kết thúc trò chơi với người chiến thắng
                 this.endGame(targetRoomId, winner.userId);
             }
             
             console.log(`[Room] User ${userId} left room ${targetRoom.code || targetRoomId} during battle`);
             return;
         }
-        
-        // Normal leave (not during battle)
+
+        // Rời phòng bình thường (không trong trận đấu)
         if (isHost) {
-            // Host leaving -> always disband
+            // Rời khỏi máy chủ -> luôn luôn giải tán
             this.disbandRoom(targetRoomId, 'Host left');
         } else if (isPrivate) {
-            // Player2 leaving private room -> reset to waiting
+            // Người chơi 2 rời phòng riêng -> thiết lập lại thành đang chờ
             this.resetPrivateToWaiting(targetRoomId, targetRoom, 'Player 2 left');
         } else {
-            // Player2 leaving public room -> disband
+            // Người chơi 2 rời khỏi phòng công cộng -> giải tán
             this.disbandRoom(targetRoomId, 'Player left');
         }
         
@@ -307,7 +311,7 @@ class GameHandler {
             const oldRoom = rooms.get(oldRoomId);
             socket.leave(oldRoomId);
             
-            // Remove player from old room
+            // Di chuyển người chơi khỏi phòng cũ
             if (oldRoom.player1 && oldRoom.player1.userId === userId) {
                 rooms.delete(oldRoomId); // Nếu là player1 (host), xóa phòng
             } else if (oldRoom.player2 && oldRoom.player2.userId === userId) {
@@ -332,9 +336,9 @@ class GameHandler {
                 guestDisplayName: socket.guestName || null
             },
             player2: null,
-            status: 'waiting', // waiting, character_selection, preparing, playing, finished
+            status: 'waiting', // đang chờ, chọn nhân vật, chuẩn bị, chơi, đã hoàn thành 
             createdAt: Date.now(),
-            deploymentTimer: null, // Will start when both players are in
+            deploymentTimer: null, // Trận đấu sẽ bắt đầu khi cả hai cầu thủ đều có mặt.
             deploymentEndTime: null,
             deploymentTimerInterval: null
         };
@@ -355,7 +359,7 @@ class GameHandler {
     joinRoom(socket, data) {
         const { roomId, userId, username } = data;
         
-        // Validate roomId format
+        // Xác thực định dạng roomId
         if (!roomId || typeof roomId !== 'string' || roomId.length > 50) {
             return socket.emit('error', { message: 'Invalid room ID' });
         }
@@ -655,7 +659,7 @@ class GameHandler {
         console.log(`✅ Game started in room ${roomId}`);
     }
 
-    // ============ REJOIN GAME AFTER REFRESH ============
+    // ============VUI LÒNG THAM GIA LẠI TRÒ CHƠI SAU KHI LÀM MỚI ============
     rejoinGame(socket, data) {
         const { roomId, userId } = data;
         
@@ -1211,6 +1215,7 @@ class GameHandler {
     }
 
     // ============ QUICK PLAY QUEUE ============
+    //=========== Hàm chơi ngay  ============
     
     // Join matchmaking queue
     joinQueue(socket, data) {
@@ -1297,7 +1302,7 @@ class GameHandler {
         }
     }
     
-    // Cancel queue
+    //==============HỦY TÌM========================
     cancelQueue(socket, data) {
         const { userId } = data;
         const index = matchmakingQueue.findIndex(p => p.userId === userId);
@@ -1320,13 +1325,14 @@ class GameHandler {
         }
     }
     
-    // ============ PRIVATE ROOM ============
+    // ============ PRIVATE ROOM ============ Đạt
+    //============= Tạo phòng riêng ============
     
     // Create private room
     createPrivateRoom(socket, data) {
         const { userId, username } = data;
         
-        // Check if user already in a room
+        // Kiểm tra xem người dùng đã ở trong phòng chưa.
         let oldRoomId = null;
         for (const [rid, r] of rooms.entries()) {
             if ((r.player1 && r.player1.userId === userId) || (r.player2 && r.player2.userId === userId)) {
@@ -1335,7 +1341,7 @@ class GameHandler {
             }
         }
         
-        // Leave old room if exists
+        // Nếu phòng cũ vẫn còn, hãy giữ nguyên.
         if (oldRoomId) {
             const oldRoom = rooms.get(oldRoomId);
             socket.leave(oldRoomId);
@@ -1385,9 +1391,9 @@ class GameHandler {
         
         console.log(`[Private] Room ${roomId} (code: ${roomCode}) created by ${username}, total rooms: ${rooms.size}`);
     }
-    
-    // Join private room by code
-    joinPrivateRoom(socket, data) {
+    //================ Tham gia phòng riêng ==============
+    // Tham gia phòng riêng bằng mã
+    joinPrivateRoom(socket, data) { //nhập code vô server tìm phòng
         const { code, userId, username } = data;
         
         if (!code || typeof code !== 'string') {
@@ -1396,7 +1402,7 @@ class GameHandler {
         
         const roomCode = code.trim().toUpperCase();
         
-        // Find room by code
+        // Tìm phòng theo mã
         let targetRoom = null;
         let targetRoomId = null;
         
@@ -1424,7 +1430,7 @@ class GameHandler {
             return socket.emit('room:error', { message: 'You are already in this room' });
         }
         
-        // Leave old room if exists
+        // Nếu phòng cũ vẫn còn, hãy giữ nguyên.
         let oldRoomId = null;
         for (const [rid, r] of rooms.entries()) {
             if (rid !== targetRoomId && ((r.player1 && r.player1.userId === userId) || (r.player2 && r.player2.userId === userId))) {
@@ -1462,10 +1468,10 @@ class GameHandler {
         playerSockets.set(userId, socket.id);
         socket.join(targetRoomId);
         
-        // Start 60s countdown for private room (player2 just joined)
+        // Bắt đầu đếm ngược 60 giây để vào phòng riêng (người chơi 2 vừa tham gia)
         this.startLobbyCountdown(targetRoomId, targetRoom);
         
-        // Notify both players - emit BOTH events for compatibility
+        // Thông báo cho cả hai người chơi - phát ra CẢ HAI sự kiện để đảm bảo tính tương thích
         this.io.to(targetRoomId).emit('player_joined', {
             room: this.sanitizeRoom(targetRoom),
             characterSelectionStartTime: targetRoom.characterSelectionStartTime
@@ -1478,7 +1484,9 @@ class GameHandler {
         console.log(`[Private] ${username} joined room ${targetRoomId} (code: ${roomCode})`);
     }
 
-    // Request room info (for lobby page when redirected after creating/joining)
+    // Yêu cầu thông tin phòng (cho trang sảnh khi được 
+    // chuyển hướng sau khi tạo/tham gia)
+    //==========hàm lấy thông tin phòng===========
     requestRoomInfo(socket, data) {
         const { roomCode, userId, username } = data;
         
@@ -1486,11 +1494,11 @@ class GameHandler {
             return socket.emit('room:error', { message: 'Room code is required' });
         }
         
-        // Find room by code or ID
+        // Tìm phòng theo mã hoặc ID
         let targetRoom = null;
         let targetRoomId = null;
         
-        // Try to find by code first
+        // Thử tìm theo mã trước
         for (const [rid, r] of rooms.entries()) {
             if (r.code === roomCode || rid === roomCode) {
                 targetRoom = r;
@@ -1504,7 +1512,7 @@ class GameHandler {
             return socket.emit('room:error', { message: 'Room not found or expired', code: 'ROOM_NOT_FOUND' });
         }
         
-        // Check if user is in this room
+        // Kiểm tra xem người dùng có ở trong phòng này không.
         const isPlayer1 = targetRoom.player1 && targetRoom.player1.userId === userId;
         const isPlayer2 = targetRoom.player2 && targetRoom.player2.userId === userId;
         
@@ -1513,10 +1521,11 @@ class GameHandler {
             return socket.emit('room:error', { message: 'You are not in this room' });
         }
         
-        // Update socket ID for reconnection (important for navigation between pages)
+        // Cập nhật ID socket để kết nối lại 
+        // (quan trọng cho việc điều hướng giữa các trang)
         if (isPlayer1) {
             targetRoom.player1.socketId = socket.id;
-            // Clear disconnect flag if was disconnected
+            // Xóa cờ ngắt kết nối nếu đã bị ngắt kết nối.
             if (targetRoom.player1.disconnected) {
                 targetRoom.player1.disconnected = false;
                 targetRoom.player1.disconnectedAt = null;
@@ -1524,7 +1533,7 @@ class GameHandler {
             }
         } else if (isPlayer2) {
             targetRoom.player2.socketId = socket.id;
-            // Clear disconnect flag if was disconnected
+            // Xóa cờ ngắt kết nối nếu đã bị ngắt kết nối.
             if (targetRoom.player2.disconnected) {
                 targetRoom.player2.disconnected = false;
                 targetRoom.player2.disconnectedAt = null;
@@ -1532,24 +1541,24 @@ class GameHandler {
             }
         }
         
-        // Clear battle disconnect timer if exists (player reconnected)
+        // Xóa bộ đếm thời gian ngắt kết nối trận đấu nếu có (người chơi đã kết nối lại)
         if (targetRoom.battleDisconnectTimer) {
             clearTimeout(targetRoom.battleDisconnectTimer);
             targetRoom.battleDisconnectTimer = null;
             console.log(`[Lobby] Cleared battle disconnect timer for room ${targetRoomId}`);
             
-            // Notify opponent that player reconnected
+            // Thông báo cho đối thủ rằng người chơi đã kết nối lại.
             socket.to(targetRoomId).emit('player_reconnected', {
                 username: username,
                 userId: userId
             });
         }
         
-        // Update player socket mapping
+        // Cập nhật ID socket để kết nối lại 
         playerSockets.set(userId, socket.id);
         
-        // User is already in room, just send room info
-        socket.join(targetRoomId); // Ensure socket is in the room
+        // Người dùng đã ở trong phòng, chỉ cần gửi thông tin phòng.
+        socket.join(targetRoomId); // Hãy đảm bảo ổ cắm điện nằm trong phòng.
         
         socket.emit('room:joined', {
             room: this.sanitizeRoom(targetRoom),
@@ -1559,7 +1568,9 @@ class GameHandler {
         console.log(`[Lobby] ${username} requested room info for ${targetRoomId} (code: ${roomCode}), socketId updated`);
     }
 
-    // Lobby player ready (before game starts - just marks player as ready in lobby)
+    // Người chơi sảnh sẵn sàng (trước khi trò chơi bắt đầu - 
+    // chỉ đánh dấu người chơi là sẵn sàng trong sảnh)
+    //===========Hàm người chơi sảnh chờ sẵn sàng===========
     lobbyPlayerReady(socket, data) {
         const { roomCode, userId, username } = data;
         
@@ -1567,7 +1578,7 @@ class GameHandler {
             return socket.emit('room:error', { message: 'Room code is required' });
         }
         
-        // Find room by code
+        // Tìm phòng theo mã
         let targetRoom = null;
         let targetRoomId = null;
         
@@ -1583,14 +1594,14 @@ class GameHandler {
             return socket.emit('room:error', { message: 'Room not found' });
         }
         
-        // Mark player as ready in lobby
+        // Đánh dấu người chơi đã sẵn sàng trong sảnh chờ
         if (targetRoom.player1 && targetRoom.player1.userId === userId) {
             targetRoom.player1.lobbyReady = true;
         } else if (targetRoom.player2 && targetRoom.player2.userId === userId) {
             targetRoom.player2.lobbyReady = true;
         }
         
-        // Notify room about ready status
+        // Thông báo cho phòng về trạng thái sẵn sàng
         this.io.to(targetRoomId).emit('lobby:playerReady', {
             userId,
             username
@@ -1598,27 +1609,27 @@ class GameHandler {
         
         console.log(`[Lobby] ${username} is ready in room ${targetRoomId}`);
         
-        // If both players ready, transition to game
+        // Nếu cả hai người chơi đã sẵn sàng, hãy chuyển sang chế độ chơi.
         if (targetRoom.player1 && targetRoom.player2 && 
             targetRoom.player1.lobbyReady && targetRoom.player2.lobbyReady) {
             
             console.log(`[Lobby] Both players ready in room ${targetRoomId}, starting game transition`);
             
-            // Clear countdown timer since both are ready
+            // Xóa bộ đếm ngược vì cả hai đều đã sẵn sàng
             this.clearLobbyCountdown(targetRoom);
             
-            // === START DEPLOYMENT TIMER (120s) ===
+            // === BẮT ĐẦU HẸN GIỜ TRIỂN KHAI (120 giây) ===
             targetRoom.status = 'deploying';
             this.startDeploymentTimer(targetRoomId, targetRoom);
             
-            // Notify both players to start game
+            // Thông báo cho cả hai người chơi để bắt đầu trò chơi
             this.io.to(targetRoomId).emit('lobby:bothReady', {
                 message: 'Both players are ready! Starting game...'
             });
         }
     }
     
-    // Join game room (when navigating to game.html)
+    // Tham gia phòng chơi game (khi truy cập vào game.html)
     joinGameRoom(socket, data) {
         const { roomCode, userId, username } = data;
         
@@ -1628,7 +1639,7 @@ class GameHandler {
             return socket.emit('room:error', { message: 'Room code is required' });
         }
         
-        // Find room by code (for private rooms) or by id (for quick match)
+        // Tìm phòng theo mã (cho phòng riêng) hoặc theo id (cho trận đấu nhanh)
         let targetRoom = null;
         let targetRoomId = null;
         
@@ -1654,13 +1665,13 @@ class GameHandler {
         socket.join(targetRoomId);
         console.log(`[GameHandler] ✅ Socket ${socket.id} joined room ${targetRoomId}`);
         
-        // Send actual roomId back to client for chat/webrtc
+        // Gửi ID phòng thực tế trở lại cho máy khách để trò chuyện/webrtc.
         socket.emit('room:actualRoomId', {
             roomCode: roomCode,
             actualRoomId: targetRoomId
         });
         
-        // Send current ready status to the joining player
+        // Gửi trạng thái sẵn sàng hiện tại cho người chơi đang tham gia
         socket.emit('player_ready_update', {
             player1Ready: targetRoom.player1?.ready || false,
             player2Ready: targetRoom.player2?.ready || false
@@ -1669,7 +1680,8 @@ class GameHandler {
         console.log(`[GameHandler] Sent initial ready status to ${username}`);
     }
     
-    // Lobby character changed (realtime update for opponent)
+    //=========== Thay đổi nhân vật ============
+    //Nhân vật trong sảnh chờ đã thay đổi (cập nhật thời gian thực cho đối thủ)
     lobbyCharacterChanged(socket, data) {
         const { roomCode, characterIndex, userId } = data;
         
@@ -1680,11 +1692,11 @@ class GameHandler {
             });
         }
         
-        // Find room by code OR by roomId (for public rooms)
+        // Tìm phòng theo mã số HOẶC theo ID phòng (đối với phòng công cộng)
         let targetRoomId = null;
         let targetRoom = null;
         for (const [rid, room] of rooms.entries()) {
-            // Support both private (room.code) and public (rid)
+            // Hỗ trợ cả phòng riêng (room.code) và phòng công cộng (rid)
             if (room.code === roomCode || rid === roomCode) {
                 targetRoomId = rid;
                 targetRoom = room;
@@ -1727,9 +1739,9 @@ class GameHandler {
         return 'game_' + Date.now().toString(36) + Math.random().toString(36).substr(2, 5);
     }
 
-    // === DEPLOYMENT TIMER (SHARED FOR BOTH PLAYERS) ===
+    // === HẸN GIỜ TRIỂN KHAI (CHIA SẺ CHO CẢ HAI NGƯỜI CHƠI) ===
     startDeploymentTimer(roomId, room) {
-        // Safety check - only start if both players exist
+        // Kiểm tra an toàn - chỉ bắt đầu khi cả hai người chơi đều có mặt.
         if (!room.player1 || !room.player2) {
             console.error(`[Deployment Timer] ❌ Cannot start timer - missing player(s) in room ${roomId}`);
             console.log(`[Deployment Timer] Player1: ${room.player1?.username || 'null'}, Player2: ${room.player2?.username || 'null'}`);
@@ -1738,41 +1750,41 @@ class GameHandler {
         
         const DEPLOYMENT_DURATION = 120; // 120 seconds
         
-        // Clear any existing timer
+        // Xóa mọi bộ hẹn giờ hiện có
         if (room.deploymentTimerInterval) {
             clearInterval(room.deploymentTimerInterval);
         }
         
-        // Set end time
+        // Đặt thời gian kết thúc
         room.deploymentEndTime = Date.now() + (DEPLOYMENT_DURATION * 1000);
         room.deploymentTimeRemaining = DEPLOYMENT_DURATION;
         
         console.log(`[Deployment Timer] ⏰ Starting SHARED deployment timer for room ${roomId}: ${DEPLOYMENT_DURATION}s`);
         
-        // Emit initial timer
+        // Phát ra bộ đếm thời gian ban đầu
         this.io.to(roomId).emit('deployment_timer_update', {
             timeRemaining: DEPLOYMENT_DURATION,
             endTime: room.deploymentEndTime
         });
         
-        // Update timer every second
+        // Cập nhật đồng hồ mỗi giây
         room.deploymentTimerInterval = setInterval(() => {
             const now = Date.now();
             const remainingMs = room.deploymentEndTime - now;
             room.deploymentTimeRemaining = Math.max(0, Math.ceil(remainingMs / 1000));
             
-            // Emit to both clients
+            // Phát ra cho cả hai khách hàng
             this.io.to(roomId).emit('deployment_timer_update', {
                 timeRemaining: room.deploymentTimeRemaining
             });
             
-            // Check if time's up
+            // Kiểm tra xem đã hết giờ chưa
             if (room.deploymentTimeRemaining <= 0) {
                 console.log(`[Deployment Timer] ⏰ Time's up for room ${roomId}!`);
                 this.handleDeploymentTimeout(roomId, room);
             }
             
-            // Warning at 10s
+            // Cảnh báo lúc 10 giây
             if (room.deploymentTimeRemaining === 10) {
                 this.io.to(roomId).emit('deployment_timer_warning', {
                     message: 'Only 10 seconds remaining!'
@@ -1794,18 +1806,18 @@ class GameHandler {
         
         console.log(`[Deployment Timer] 🤖 Auto-readying players who are not ready...`);
         
-        // Auto-ready any player who hasn't readied yet
+        // Tự động chuẩn bị cho bất kỳ người chơi nào chưa sẵn sàng
         let autoReadyCount = 0;
         
         if (room.player1 && !room.player1.ready) {
             console.log(`[Deployment Timer] Auto-readying ${room.player1.username}`);
-            // Generate random ship placement for player1
+           // Tạo vị trí đặt tàu ngẫu nhiên cho người chơi 1
             room.player1.ships = this.generateRandomShips();
             room.player1.board = this.generateBoardFromShips(room.player1.ships);
             room.player1.ready = true;
             autoReadyCount++;
             
-            // Notify player1
+            // Thông báo cho người chơi 1
             const player1Socket = this.io.sockets.sockets.get(room.player1.socketId);
             if (player1Socket) {
                 player1Socket.emit('deployment_auto_ready', {
@@ -1817,13 +1829,13 @@ class GameHandler {
         
         if (room.player2 && !room.player2.ready) {
             console.log(`[Deployment Timer] Auto-readying ${room.player2.username}`);
-            // Generate random ship placement for player2
+           // Tạo vị trí đặt tàu ngẫu nhiên cho người chơi 2
             room.player2.ships = this.generateRandomShips();
             room.player2.board = this.generateBoardFromShips(room.player2.ships);
             room.player2.ready = true;
             autoReadyCount++;
             
-            // Notify player2
+            // Thông báo cho người chơi 2
             const player2Socket = this.io.sockets.sockets.get(room.player2.socketId);
             if (player2Socket) {
                 player2Socket.emit('deployment_auto_ready', {
@@ -1835,33 +1847,33 @@ class GameHandler {
         
         console.log(`[Deployment Timer] Auto-readied ${autoReadyCount} player(s)`);
         
-        // If both players exist and are now ready, start game
+       // Nếu cả hai người chơi đều có mặt và đã sẵn sàng, hãy bắt đầu trò chơi.
         if (room.player1 && room.player2 && room.player1.ready && room.player2.ready) {
             console.log(`[Deployment Timer] Both players ready after timeout, starting game...`);
-            this.startGame(roomId);
+            this.startGame(roomId); //=====Hàm bắt đầu game
         } else if (!room.player2) {
-            // Private room waiting for player2 - don't start game yet
+           // Phòng riêng đang chờ người chơi 2 - chưa bắt đầu trò chơi
             console.log(`[Deployment Timer] Waiting for player2 to join private room ${roomId}`);
-            // Stop deployment phase since only 1 player
+         // Dừng giai đoạn triển khai vì chỉ có 1 người chơi
             room.phase = 'waiting';
         }
     }
     
     generateRandomShips() {
-        // TODO: Implement random ship placement logic
-        // For now, return placeholder
+// TODO: Triển khai logic đặt tàu ngẫu nhiên
+// Hiện tại, trả về phần giữ chỗ
         const ships = SHIPS.map(ship => ({
             name: ship.name,
             size: ship.size,
-            positions: [] // Will be filled with random positions
+            positions: [] //Sẽ được điền ngẫu nhiên vào các vị trí
         }));
         return ships;
     }
     
     generateBoardFromShips(ships) {
-        // TODO: Generate 10x10 board from ship positions
+        // Việc cần làm: Tạo bàn cờ 10x10 từ vị trí của các con tàu
         const board = Array(10).fill(null).map(() => Array(10).fill(null));
-        // Fill board with ship names at their positions
+        // Điền tên các con tàu vào bảng theo vị trí của chúng
         return board;
     }
 }
